@@ -6,14 +6,13 @@
     <meta name="theme-color" content="#059669">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <title>PettyCash v1.8 - Dropbox Sync</title>
+    <title>PettyCash v1.9 - Dropbox Sync</title>
 
     <link id="pwa-manifest" rel="manifest" href="">
     <link id="apple-touch-icon" rel="apple-touch-icon" href="">
 
     <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/dropbox@10.46.0/dist/Dropbox-sdk.min.js"></script>
     <style>
         @media print {
             body { background: white; color: black; }
@@ -29,7 +28,7 @@
         <div class="bg-emerald-600 text-white p-4 flex justify-between items-center rounded-b-xl shadow-md sticky top-0 z-40">
             <div>
                 <div class="flex items-center gap-2">
-                    <h1 class="text-xl font-bold">PettyCash v1.8</h1>
+                    <h1 class="text-xl font-bold">PettyCash v1.9</h1>
                     <span class="bg-emerald-800 text-[10px] px-1.5 py-0.5 rounded font-semibold tracking-wider">PWA</span>
                 </div>
                 <p class="text-xs mt-0.5 opacity-90" id="header-dept-name">দপ্তর: সেট করুন</p>
@@ -293,7 +292,7 @@
             document.getElementById('apple-touch-icon').href = iconUrl;
 
             const manifest = {
-                name: "PettyCash v1.8 - অফিস হিসাব ব্যবস্থাপনা",
+                name: "PettyCash v1.9 - অফিস হিসাব ব্যবস্থাপনা",
                 short_name: "PettyCash",
                 description: "দপ্তরের নৈমিত্তিক খরচ ও রিভলভিং ফান্ড ম্যানেজমেন্ট অ্যাপ",
                 start_url: window.location.href,
@@ -310,7 +309,7 @@
 
             if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost')) {
                 const swCode = `
-                    const CACHE_NAME = 'pettycash-v1.8-cache';
+                    const CACHE_NAME = 'pettycash-v1.9-cache';
                     self.addEventListener('install', (e) => { self.skipWaiting(); });
                     self.addEventListener('activate', (e) => { e.waitUntil(clients.claim()); });
                     self.addEventListener('fetch', (e) => {
@@ -1036,16 +1035,16 @@
         }
 
         // ==========================================
-        // DROPBOX SYNC (PKCE - Secure, No App Secret)
+        // DROPBOX SYNC (Direct fetch, no SDK)
+        // Token endpoint is api.dropboxapi.com, NOT www.dropbox.com
         // ==========================================
         const DBX_APP_KEY = 'yc2whej3syv6chz';
         const DBX_REDIRECT_URI = 'https://pettycashbd.netlify.app/';
         const DBX_TOKEN_KEY = 'pettyCashDbxToken';
         const DBX_VERIFIER_KEY = 'pettyCashDbxVerifier';
 
-        function getDbxAuth() {
-            return new Dropbox.DropboxAuth({ clientId: DBX_APP_KEY });
-        }
+        // টোকেন এন্ডপয়েন্ট (গুরুত্বপূর্ণ: api.dropboxapi.com)
+        const DBX_TOKEN_ENDPOINT = 'https://api.dropboxapi.com/oauth2/token';
 
         function refreshDbxUI() {
             const tokenRaw = localStorage.getItem(DBX_TOKEN_KEY);
@@ -1062,7 +1061,7 @@
                 pushBtn.classList.remove('hidden');
                 pullBtn.classList.remove('hidden');
                 logoutBtn.classList.remove('hidden');
-                status.innerText = '✅ Dropbox সংযুক্ত (টোকেন সংরক্ষিত)';
+                status.innerText = '✅ Dropbox সংযুক্ত';
                 status.className = 'text-[10px] text-center text-emerald-600 font-bold';
             } else {
                 loginBtn.classList.remove('hidden');
@@ -1072,6 +1071,21 @@
                 status.innerText = 'সংযুক্ত নয়';
                 status.className = 'text-[10px] text-center text-indigo-700 font-medium';
             }
+        }
+
+        // PKCE কোড ভেরিফায়ার তৈরি (সহজ ও নির্ভরযোগ্য)
+        function generateCodeVerifier() {
+            const array = new Uint8Array(64);
+            crypto.getRandomValues(array);
+            return Array.from(array, byte => ('0' + byte.toString(16)).slice(-2)).join('');
+        }
+
+        async function generateCodeChallenge(verifier) {
+            const encoder = new TextEncoder();
+            const data = encoder.encode(verifier);
+            const digest = await crypto.subtle.digest('SHA-256', data);
+            return btoa(String.fromCharCode(...new Uint8Array(digest)))
+                .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
         }
 
         // পেজ লোডে কলব্যাক কোড চেক
@@ -1087,13 +1101,31 @@
             }
 
             try {
-                const auth = getDbxAuth();
-                auth.setCodeVerifier(verifier);
-                const res = await auth.getAccessTokenFromCode(DBX_REDIRECT_URI, code);
+                // সরাসরি api.dropboxapi.com এ POST (form-urlencoded)
+                const body = new URLSearchParams({
+                    grant_type: 'authorization_code',
+                    code: code,
+                    redirect_uri: DBX_REDIRECT_URI,
+                    client_id: DBX_APP_KEY,
+                    code_verifier: verifier
+                });
+
+                const res = await fetch(DBX_TOKEN_ENDPOINT, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: body
+                });
+
+                if (!res.ok) {
+                    const errText = await res.text();
+                    throw new Error('Token exchange failed: ' + res.status + ' ' + errText);
+                }
+
+                const data = await res.json();
                 const tokenData = {
-                    access_token: res.result.access_token,
-                    refresh_token: res.result.refresh_token,
-                    expires_at: Date.now() + (res.result.expires_in * 1000)
+                    access_token: data.access_token,
+                    refresh_token: data.refresh_token,
+                    expires_at: Date.now() + (data.expires_in * 1000)
                 };
                 localStorage.setItem(DBX_TOKEN_KEY, JSON.stringify(tokenData));
                 localStorage.removeItem(DBX_VERIFIER_KEY);
@@ -1102,56 +1134,65 @@
                 refreshDbxUI();
             } catch (err) {
                 console.error(err);
-                alert('Dropbox সংযোগ ব্যর্থ: ' + (err.message || err));
+                alert('Dropbox সংযোগ ব্যর্থ: ' + err.message);
             }
         })();
 
         async function dbxLogin() {
             try {
-                const auth = getDbxAuth();
-                // generatePKCECodes() একটি Promise রিটার্ন করে — await দিয়ে অপেক্ষা করুন
-                await auth.generatePKCECodes();
-                // auth ইনস্ট্যান্স থেকেই verifier পড়ুন
-                const verifier = auth.codeVerifier;
-                if (!verifier) throw new Error('PKCE verifier তৈরি হয়নি');
+                const verifier = generateCodeVerifier();
+                const challenge = await generateCodeChallenge(verifier);
                 localStorage.setItem(DBX_VERIFIER_KEY, verifier);
 
-                const authUrl = await auth.getAuthenticationUrl(
-                    DBX_REDIRECT_URI, null, 'code', 'offline',
-                    ['files.content.write', 'files.content.read'],
-                    'none', true
-                );
+                const authUrl = 'https://www.dropbox.com/oauth2/authorize?' + new URLSearchParams({
+                    client_id: DBX_APP_KEY,
+                    response_type: 'code',
+                    code_challenge: challenge,
+                    code_challenge_method: 'S256',
+                    redirect_uri: DBX_REDIRECT_URI,
+                    token_access_type: 'offline'
+                }).toString();
+
                 window.location.href = authUrl;
             } catch (err) {
                 console.error(err);
-                alert('লগইন শুরু করতে ব্যর্থ: ' + (err.message || err));
+                alert('লগইন শুরু করতে ব্যর্থ: ' + err.message);
             }
         }
 
-        async function getDbxClient() {
+        async function getValidToken() {
             const tokenRaw = localStorage.getItem(DBX_TOKEN_KEY);
             if (!tokenRaw) throw new Error('আগে Dropbox-এ লগইন করুন');
             const tok = JSON.parse(tokenRaw);
 
-            const auth = getDbxAuth();
-            auth.setAccessToken(tok.access_token);
-            auth.setRefreshToken(tok.refresh_token);
-            auth.setAccessTokenExpiresAt(new Date(tok.expires_at));
-
-            if (Date.now() > tok.expires_at - 60000) {
-                try {
-                    const r = await auth.refreshAccessToken();
-                    tok.access_token = r.result.access_token;
-                    tok.expires_at = Date.now() + (r.result.expires_in * 1000);
-                    localStorage.setItem(DBX_TOKEN_KEY, JSON.stringify(tok));
-                    auth.setAccessToken(tok.access_token);
-                } catch (e) {
-                    localStorage.removeItem(DBX_TOKEN_KEY);
-                    refreshDbxUI();
-                    throw new Error('সেশন মেয়াদোত্তীর্ণ, আবার লগইন করুন');
-                }
+            if (Date.now() < tok.expires_at - 60000) {
+                return tok.access_token;
             }
-            return new Dropbox.Dropbox({ auth });
+
+            // রিফ্রেশ টোকেন ব্যবহার করে নতুন অ্যাক্সেস টোকেন নিন
+            const body = new URLSearchParams({
+                grant_type: 'refresh_token',
+                refresh_token: tok.refresh_token,
+                client_id: DBX_APP_KEY
+            });
+
+            const res = await fetch(DBX_TOKEN_ENDPOINT, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: body
+            });
+
+            if (!res.ok) {
+                localStorage.removeItem(DBX_TOKEN_KEY);
+                refreshDbxUI();
+                throw new Error('সেশন মেয়াদোত্তীর্ণ, আবার লগইন করুন');
+            }
+
+            const data = await res.json();
+            tok.access_token = data.access_token;
+            tok.expires_at = Date.now() + (data.expires_in * 1000);
+            localStorage.setItem(DBX_TOKEN_KEY, JSON.stringify(tok));
+            return tok.access_token;
         }
 
         async function dbxPush() {
@@ -1159,13 +1200,30 @@
             try {
                 statusEl.innerText = '⏳ আপলোড হচ্ছে...';
                 statusEl.className = 'text-[10px] text-center text-indigo-600 font-medium';
-                const dbx = await getDbxClient();
+
+                const token = await getValidToken();
                 const dataStr = JSON.stringify(state, null, 2);
-                const fileName = '/pettycash_backup.json';
 
-                await dbx.filesUpload({ path: fileName, contents: dataStr, mode: 'overwrite' });
+                const res = await fetch('https://content.dropboxapi.com/2/files/upload', {
+                    method: 'POST',
+                    headers: {
+                        'Authorization': 'Bearer ' + token,
+                        'Dropbox-API-Arg': JSON.stringify({
+                            path: '/pettycash_backup.json',
+                            mode: 'overwrite',
+                            autorename: false,
+                            mute: false
+                        }),
+                        'Content-Type': 'application/octet-stream'
+                    },
+                    body: dataStr
+                });
 
-                localStorage.setItem('dbx_last_push', new Date().toISOString());
+                if (!res.ok) {
+                    const errText = await res.text();
+                    throw new Error(res.status + ' ' + errText);
+                }
+
                 statusEl.innerText = '✅ আপলোড সফল: ' + new Date().toLocaleString('bn-BD');
                 statusEl.className = 'text-[10px] text-center text-emerald-600 font-bold';
                 alert('✅ Dropbox-এ আপলোড সম্পন্ন!');
@@ -1178,11 +1236,24 @@
 
         async function dbxPull() {
             try {
-                const dbx = await getDbxClient();
                 if (!confirm('Dropbox থেকে সর্বশেষ ব্যাকআপ নামিয়ে বর্তমান ডেটা প্রতিস্থাপন করবেন?')) return;
 
-                const dl = await dbx.filesDownload({ path: '/pettycash_backup.json' });
-                const text = await dl.result.fileBlob.text();
+                const token = await getValidToken();
+
+                const res = await fetch('https://content.dropboxapi.com/2/files/download', {
+                    method: 'POST',
+                    headers: {
+                        'Authorization': 'Bearer ' + token,
+                        'Dropbox-API-Arg': JSON.stringify({ path: '/pettycash_backup.json' })
+                    }
+                });
+
+                if (!res.ok) {
+                    const errText = await res.text();
+                    throw new Error(res.status + ' ' + errText);
+                }
+
+                const text = await res.text();
                 const imported = JSON.parse(text);
 
                 if (!imported || !imported.currentExpenses) {
