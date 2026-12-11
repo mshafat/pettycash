@@ -204,7 +204,7 @@
                     </button>
                 </div>
                 <p id="dbx-status" class="text-[10px] text-center text-indigo-700 font-medium">সংযুক্ত নয়</p>
-                <p class="text-[9px] text-indigo-600 leading-tight">উপরে "আপলোড" চাপলে বর্তমান ডেটা Dropbox-এ সংরক্ষিত হবে। অন্যদিকে "ডাউনলোড" চাপলে Dropbox-এর সর্বশেষ ব্যাকআপ দিয়ে এই ডিভাইসের ডেটা প্রতিস্থাপিত হবে।</p>
+                <p class="text-[9px] text-indigo-600 leading-tight">"আপলোড" চাপলে বর্তমান ডেটা Dropbox-এ সংরক্ষিত হবে। "ডাউনলোড" চাপলে Dropbox-এর সর্বশেষ ব্যাকআপ দিয়ে এই ডিভাইসের ডেটা প্রতিস্থাপিত হবে।</p>
                 <button onclick="dbxLogout()" id="dbx-logout-btn" class="hidden w-full text-[10px] text-red-500 font-semibold hover:underline">Dropbox সংযোগ বিচ্ছিন্ন করুন</button>
             </div>
 
@@ -368,7 +368,6 @@
             loadSettingsInputs();
             renderSectors();
             updateUI();
-            // Dropbox সেশন চেক করুন পেজ লোডে
             refreshDbxUI();
         });
 
@@ -1031,7 +1030,7 @@
         function clearAllData() {
             if(confirm("সব ডাটা মুছে ফেলতে চান?")) {
                 localStorage.removeItem('pettyCashV6Data');
-                localStorage.removeItem('dbx_token');
+                localStorage.removeItem('pettyCashDbxToken');
                 location.reload();
             }
         }
@@ -1042,6 +1041,7 @@
         const DBX_APP_KEY = 'yc2whej3syv6chz';
         const DBX_REDIRECT_URI = 'https://pettycashbd.netlify.app/';
         const DBX_TOKEN_KEY = 'pettyCashDbxToken';
+        const DBX_VERIFIER_KEY = 'pettyCashDbxVerifier';
 
         function getDbxAuth() {
             return new Dropbox.DropboxAuth({ clientId: DBX_APP_KEY });
@@ -1055,10 +1055,9 @@
             const logoutBtn = document.getElementById('dbx-logout-btn');
             const status = document.getElementById('dbx-status');
 
-            if (!loginBtn) return; // settings modal not present yet
+            if (!loginBtn) return;
 
             if (tokenRaw) {
-                const tok = JSON.parse(tokenRaw);
                 loginBtn.classList.add('hidden');
                 pushBtn.classList.remove('hidden');
                 pullBtn.classList.remove('hidden');
@@ -1081,8 +1080,11 @@
             const code = params.get('code');
             if (!code) return;
 
-            const verifier = localStorage.getItem('dbx_code_verifier');
-            if (!verifier) { alert('Verifier পাওয়া যায়নি, আবার লগইন করুন'); return; }
+            const verifier = localStorage.getItem(DBX_VERIFIER_KEY);
+            if (!verifier) {
+                alert('Verifier পাওয়া যায়নি, আবার লগইন করুন');
+                return;
+            }
 
             try {
                 const auth = getDbxAuth();
@@ -1094,7 +1096,7 @@
                     expires_at: Date.now() + (res.result.expires_in * 1000)
                 };
                 localStorage.setItem(DBX_TOKEN_KEY, JSON.stringify(tokenData));
-                localStorage.removeItem('dbx_code_verifier');
+                localStorage.removeItem(DBX_VERIFIER_KEY);
                 window.history.replaceState({}, document.title, window.location.pathname);
                 alert('✅ Dropbox সফলভাবে সংযুক্ত হয়েছে!');
                 refreshDbxUI();
@@ -1107,8 +1109,13 @@
         async function dbxLogin() {
             try {
                 const auth = getDbxAuth();
-                const pkce = await auth.generatePKCECodes();
-                localStorage.setItem('dbx_code_verifier', pkce.codeVerifier);
+                // generatePKCECodes() একটি Promise রিটার্ন করে — await দিয়ে অপেক্ষা করুন
+                await auth.generatePKCECodes();
+                // auth ইনস্ট্যান্স থেকেই verifier পড়ুন
+                const verifier = auth.codeVerifier;
+                if (!verifier) throw new Error('PKCE verifier তৈরি হয়নি');
+                localStorage.setItem(DBX_VERIFIER_KEY, verifier);
+
                 const authUrl = await auth.getAuthenticationUrl(
                     DBX_REDIRECT_URI, null, 'code', 'offline',
                     ['files.content.write', 'files.content.read'],
@@ -1116,7 +1123,8 @@
                 );
                 window.location.href = authUrl;
             } catch (err) {
-                alert('লগইন শুরু করতে ব্যর্থ: ' + err.message);
+                console.error(err);
+                alert('লগইন শুরু করতে ব্যর্থ: ' + (err.message || err));
             }
         }
 
@@ -1130,7 +1138,6 @@
             auth.setRefreshToken(tok.refresh_token);
             auth.setAccessTokenExpiresAt(new Date(tok.expires_at));
 
-            // টোকেন এক্সপায়ার হলে রিফ্রেশ
             if (Date.now() > tok.expires_at - 60000) {
                 try {
                     const r = await auth.refreshAccessToken();
@@ -1151,13 +1158,13 @@
             const statusEl = document.getElementById('dbx-status');
             try {
                 statusEl.innerText = '⏳ আপলোড হচ্ছে...';
+                statusEl.className = 'text-[10px] text-center text-indigo-600 font-medium';
                 const dbx = await getDbxClient();
                 const dataStr = JSON.stringify(state, null, 2);
                 const fileName = '/pettycash_backup.json';
 
                 await dbx.filesUpload({ path: fileName, contents: dataStr, mode: 'overwrite' });
 
-                // স্থানীয় টাইমস্ট্যাম্প সংরক্ষণ
                 localStorage.setItem('dbx_last_push', new Date().toISOString());
                 statusEl.innerText = '✅ আপলোড সফল: ' + new Date().toLocaleString('bn-BD');
                 statusEl.className = 'text-[10px] text-center text-emerald-600 font-bold';
@@ -1194,7 +1201,7 @@
         function dbxLogout() {
             if (!confirm('Dropbox সংযোগ বিচ্ছিন্ন করবেন? (ডেটা Dropbox-এ থেকে যাবে, শুধু এই ডিভাইসে লগআউট হবে)')) return;
             localStorage.removeItem(DBX_TOKEN_KEY);
-            localStorage.removeItem('dbx_code_verifier');
+            localStorage.removeItem(DBX_VERIFIER_KEY);
             refreshDbxUI();
             alert('সংযোগ বিচ্ছিন্ন হয়েছে।');
         }
